@@ -1,57 +1,22 @@
-// Skylark Run II hand-in entrypoint (Node standard library only).
-// Stages game/ plus screenshots/ into the output directory and writes
-// dossier.json through the vendored make.fun game library when present.
-// Embedded base64 screenshots in shots.ts cover text-only checkouts.
-// Every failure is logged, never thrown: the exit code stays 0.
+// Skylark Run II — Storm Courier: submission entrypoint.
+// Copies the playable game and its four screenshots into the output
+// folder, then emits dossier.json via the vendored make.fun library.
+// Screenshots embedded in shots.ts backfill any text-only checkout.
+// Nothing here may fail the run: problems are logged, exit stays 0.
 
 import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SHOTS } from "./shots.ts";
 
-const here = fileURLToPath(new URL(".", import.meta.url));
-const dest = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const root = fileURLToPath(new URL(".", import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
-const FALLBACK_PAGE =
+const PLACEHOLDER =
   "<!DOCTYPE html><title>Skylark Run II — Storm Courier</title>" +
   "<p>game files missing from this checkout</p>\n";
 
-function visibleNames(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((name) => !name.startsWith(".")).sort();
-}
-
-function stageGame(): void {
-  const source = join(here, "game");
-  const target = join(dest, "game");
-  mkdirSync(target, { recursive: true });
-  if (existsSync(join(source, "index.html"))) {
-    cpSync(source, target, { recursive: true });
-  } else {
-    writeFileSync(join(target, "index.html"), FALLBACK_PAGE);
-    console.error("main.ts: game/index.html missing, wrote a placeholder page");
-  }
-}
-
-function stageScreenshots(): string[] {
-  const source = join(here, "screenshots");
-  const target = join(dest, "screenshots");
-  mkdirSync(target, { recursive: true });
-  if (visibleNames(source).length > 0) {
-    cpSync(source, target, { recursive: true });
-  }
-  for (const name of Object.keys(SHOTS).sort()) {
-    const file = join(target, name);
-    if (!existsSync(file)) {
-      writeFileSync(file, Buffer.from(SHOTS[name], "base64"));
-    }
-  }
-  const staged = visibleNames(target);
-  console.log(`screenshots staged: ${staged.length} (${staged.join(", ")})`);
-  return staged;
-}
-
-const CAPS = {
+const LIMITS = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -59,36 +24,72 @@ const CAPS = {
   game_path_max_bytes: 1000,
 };
 
-async function emitDossier(staged: string[]): Promise<void> {
-  if (existsSync(join(here, "vendor", "makefun-game.ts"))) {
+function listing(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((entry) => !entry.startsWith("."))
+    .sort();
+}
+
+function copyGame(): void {
+  const from = join(root, "game");
+  const to = join(out, "game");
+  mkdirSync(to, { recursive: true });
+  if (existsSync(join(from, "index.html"))) {
+    cpSync(from, to, { recursive: true });
+    console.log("game staged from game/index.html");
+  } else {
+    writeFileSync(join(to, "index.html"), PLACEHOLDER);
+    console.error("main.ts: game/index.html missing, placeholder written");
+  }
+}
+
+function copyScreenshots(): string[] {
+  const from = join(root, "screenshots");
+  const to = join(out, "screenshots");
+  mkdirSync(to, { recursive: true });
+  if (listing(from).length > 0) cpSync(from, to, { recursive: true });
+  // Backfill from the embedded copies so a checkout without binaries
+  // still stages the full set.
+  for (const name of Object.keys(SHOTS).sort()) {
+    const target = join(to, name);
+    if (!existsSync(target)) writeFileSync(target, Buffer.from(SHOTS[name], "base64"));
+  }
+  const names = listing(to);
+  console.log(`screenshots staged: ${names.length} (${names.join(", ")})`);
+  return names;
+}
+
+async function writeDossier(names: string[]): Promise<void> {
+  const vendor = join(root, "vendor", "makefun-game.ts");
+  if (existsSync(vendor)) {
     const lib = await import("./vendor/makefun-game.ts");
-    const dossier = lib.buildDossier(dest, CAPS);
-    writeFileSync(join(dest, "dossier.json"), dossier);
-    console.log(`dossier.json written to ${dest} (${Buffer.byteLength(dossier)} bytes)`);
+    const dossier: string = lib.buildDossier(out, LIMITS);
+    writeFileSync(join(out, "dossier.json"), dossier);
+    console.log(`dossier.json written to ${out} (${Buffer.byteLength(dossier)} bytes)`);
     return;
   }
-  console.error("main.ts: vendor/makefun-game.ts missing, writing a plain manifest");
+  console.error("main.ts: vendor/makefun-game.ts missing, plain manifest instead");
   const manifest = {
     title: "Skylark Run II — Storm Courier",
     kind: "flight-game",
     game: "game/index.html",
-    screenshots: staged.map((name) => `screenshots/${name}`),
+    screenshots: names.map((name) => `screenshots/${name}`),
   };
-  writeFileSync(join(dest, "dossier.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  console.log(`manifest dossier.json written to ${dest}`);
+  writeFileSync(join(out, "dossier.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 let staged: string[] = [];
 try {
-  mkdirSync(dest, { recursive: true });
-  stageGame();
-  staged = stageScreenshots();
+  mkdirSync(out, { recursive: true });
+  copyGame();
+  staged = copyScreenshots();
 } catch (err) {
   console.error(`main.ts: staging problem: ${err instanceof Error ? err.message : String(err)}`);
 }
 
 try {
-  await emitDossier(staged);
+  await writeDossier(staged);
 } catch (err) {
   console.error(`main.ts: no dossier.json written: ${err instanceof Error ? err.message : String(err)}`);
 }
